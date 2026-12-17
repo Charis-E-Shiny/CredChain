@@ -18,7 +18,7 @@ import {
   WriteContractParams,
   getLocalRpcUrl,
 } from "@/lib/contractExecution";
-import { parseEther, createWalletClient, http } from "viem";
+import { parseEther, createPublicClient, createWalletClient, http } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { anvil, ganache } from "@/config/web3";
 import { chainConfig } from "@/config/contracts";
@@ -214,12 +214,21 @@ export function useCredChain() {
   ): Promise<`0x${string}`> => {
     setInternalWritePending(true);
     try {
-      return await executeContractWithFallback({
+      const hash = await executeContractWithFallback({
         params: writeParams,
         role,
         isConnected,
         writeContractAsync,
       });
+      // Wait for mining: approve -> transfer flows depend on the earlier tx, and
+      // balances refetched by callers must reflect this one.
+      if (publicClient) {
+        const receipt = await publicClient.waitForTransactionReceipt({ hash });
+        if (receipt.status === "reverted") {
+          throw new Error(`Transaction reverted on-chain: ${writeParams.functionName} (${hash})`);
+        }
+      }
+      return hash;
     } finally {
       setInternalWritePending(false);
     }
@@ -314,12 +323,24 @@ export function useCredChain() {
         chain,
         transport: http(rpcUrl),
       });
+      const localPublicClient = createPublicClient({
+        chain,
+        transport: http(rpcUrl),
+      });
+      const approvalHash = await client.writeContract({
+        address: contracts.credToken,
+        abi: CredTokenABI,
+        functionName: "approve",
+        args: [contracts.loanEscrow, amount],
+      });
+      await localPublicClient.waitForTransactionReceipt({ hash: approvalHash });
       const hash = await client.writeContract({
         address: contracts.loanManager,
         abi: LoanManagerABI,
         functionName: "repayLoan",
         args: [loanId, amount],
       });
+      await localPublicClient.waitForTransactionReceipt({ hash });
       refetchActiveLoans();
       refetchBalance();
       refetchReputationScore();
@@ -368,19 +389,22 @@ export function useCredChain() {
   };
 
   // Fetch outstanding balance on any active loan
-  const getLoanOutstanding = async (loanId: bigint): Promise<bigint> => {
-    if (!publicClient) return BigInt(0);
-    try {
-      return await publicClient.readContract({
-        address: contracts.loanManager,
-        abi: LoanManagerABI,
-        functionName: "getOutstandingBalance",
-        args: [loanId],
-      });
-    } catch {
-      return BigInt(0);
-    }
-  };
+  const getLoanOutstanding = useCallback(
+    async (loanId: bigint): Promise<bigint> => {
+      if (!publicClient) return BigInt(0);
+      try {
+        return await publicClient.readContract({
+          address: contracts.loanManager,
+          abi: LoanManagerABI,
+          functionName: "getOutstandingBalance",
+          args: [loanId],
+        });
+      } catch {
+        return BigInt(0);
+      }
+    },
+    [publicClient]
+  );
 
   return {
     address: effectiveAddress,

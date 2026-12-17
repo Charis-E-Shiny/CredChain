@@ -63,20 +63,19 @@ export default function ApplyLoanPage() {
     setLoadingAssessment(true);
     fetch(`${chainConfig.apiUrl}/api/credit/history/${address}`)
       .then((res) => (res.ok ? res.json() : []))
-      .then((data: any) => {
-        const list: PastAssessment[] = Array.isArray(data) ? data : (data?.assessments || []);
-        if (list && list.length > 0) {
-          setRecentAssessment(list[0]);
-          // Adaptive terms based on risk tier
-          if (list[0].risk_category === "LOW") {
-            setInterestRateBps("300"); // 3%
-          } else if (list[0].risk_category === "MEDIUM") {
-            setInterestRateBps("500"); // 5%
+      .then((data: { assessments?: PastAssessment[] } | PastAssessment[]) => {
+        const assessments = Array.isArray(data) ? data : data.assessments || [];
+        const latest = assessments[0] || null;
+        setRecentAssessment(latest);
+
+        if (latest) {
+          if (latest.risk_category === "LOW") {
+            setInterestRateBps("300");
+          } else if (latest.risk_category === "MEDIUM") {
+            setInterestRateBps("500");
           } else {
-            setInterestRateBps("800"); // 8%
+            setInterestRateBps("800");
           }
-        } else {
-          setRecentAssessment(null);
         }
       })
       .catch((e) => console.error("Error loading assessment:", e))

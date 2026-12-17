@@ -42,6 +42,40 @@ export function getLocalRpcUrl(): string {
 }
 
 /**
+ * Moves MetaMask onto the local Anvil chain, adding the network if it's missing.
+ * Without this, transactions go to whichever network MetaMask has selected and
+ * never reach the contracts this app reads from.
+ */
+async function ensureWalletOnLocalChain(ethereum: any): Promise<void> {
+  if (chainConfig.chainId !== 31337) return;
+
+  const currentChainId = (await ethereum.request({ method: "eth_chainId" })) as string;
+  if (parseInt(currentChainId, 16) === 31337) return;
+
+  try {
+    await ethereum.request({
+      method: "wallet_switchEthereumChain",
+      params: [{ chainId: "0x7a69" }],
+    });
+  } catch (switchErr: any) {
+    if (switchErr?.code !== 4902) {
+      throw new Error("Please switch MetaMask to the Anvil Local network (chain ID 31337) and try again.");
+    }
+    await ethereum.request({
+      method: "wallet_addEthereumChain",
+      params: [
+        {
+          chainId: "0x7a69",
+          chainName: "Anvil Local",
+          rpcUrls: ["http://127.0.0.1:8545"],
+          nativeCurrency: { name: "ETH", symbol: "ETH", decimals: 18 },
+        },
+      ],
+    });
+  }
+}
+
+/**
  * Executes a smart contract write transaction.
  * In the browser, transactions ALWAYS prompt and execute through the user's MetaMask extension.
  * If MetaMask is not installed or user rejects, it raises a clear error rather than silently signing.
@@ -63,9 +97,61 @@ export async function executeContractWithFallback({
     chain: activeChain,
     transport: http(getLocalRpcUrl()),
   });
+  const waitForReceipt = async (hash: `0x${string}`) => {
+    try {
+      const receipt = await publicClient.waitForTransactionReceipt({ hash, timeout: 15_000 });
+      if (receipt.status === "reverted") {
+        throw new Error("Transaction execution was reverted on-chain.");
+      }
+    } catch (waitErr: any) {
+      if (waitErr?.message?.includes("reverted")) throw waitErr;
+      console.warn("Transaction submitted, receipt wait timed out:", waitErr);
+    }
+  };
 
   // If running in browser window, strictly require MetaMask wallet confirmation
   if (typeof window !== "undefined") {
+    if ((window as any).ethereum) {
+      await ensureWalletOnLocalChain((window as any).ethereum);
+    }
+
+    // 1. If Wagmi connector is already connected and ready, use writeContractAsync
+    if (isConnected && writeContractAsync) {
+      try {
+        const hash = await writeContractAsync({
+          address: params.address,
+          abi: params.abi,
+          functionName: params.functionName,
+          args: params.args,
+          value: params.value,
+        });
+        await waitForReceipt(hash);
+        return hash;
+      } catch (err: any) {
+        const msg = String(err?.message || "");
+        // If user cancelled in MetaMask
+        if (
+          msg.includes("User rejected") ||
+          msg.includes("user rejected") ||
+          err?.code === 4001 ||
+          err?.name === "UserRejectedRequestError"
+        ) {
+          throw new Error("Transaction was cancelled in MetaMask.");
+        }
+
+        const isConnectorError =
+          msg.includes("Connector not connected") ||
+          msg.includes("ConnectorNotConnectedError") ||
+          err?.name === "ConnectorNotConnectedError";
+
+        if (!isConnectorError) {
+          throw err;
+        }
+        console.warn("Wagmi connector not active, falling back to direct window.ethereum MetaMask prompt...");
+      }
+    }
+
+    // 2. Direct browser MetaMask provider (window.ethereum)
     const ethereum = (window as any).ethereum;
     if (!ethereum) {
       throw new Error(
@@ -84,30 +170,6 @@ export async function executeContractWithFallback({
       }
 
       const userAccount = accounts[0] as `0x${string}`;
-
-      // Switch to local Anvil network (31337 = 0x7a69) if needed
-      if (chainConfig.chainId === 31337) {
-        try {
-          await ethereum.request({
-            method: "wallet_switchEthereumChain",
-            params: [{ chainId: "0x7a69" }],
-          });
-        } catch (switchErr: any) {
-          if (switchErr.code === 4902) {
-            await ethereum.request({
-              method: "wallet_addEthereumChain",
-              params: [
-                {
-                  chainId: "0x7a69",
-                  chainName: "Anvil Local",
-                  rpcUrls: ["http://127.0.0.1:8545"],
-                  nativeCurrency: { name: "ETH", symbol: "ETH", decimals: 18 },
-                },
-              ],
-            });
-          }
-        }
-      }
 
       // Fetch the true on-chain pending nonce so MetaMask never sends a desynced/stale nonce
       let onChainNonce: number | undefined;
@@ -136,21 +198,7 @@ export async function executeContractWithFallback({
         ...(onChainNonce !== undefined ? { nonce: onChainNonce } : {}),
       });
 
-      // Wait for transaction to be mined into a block so subsequent reads and steps never stall
-      try {
-        const receipt = await publicClient.waitForTransactionReceipt({
-          hash,
-          timeout: 15_000,
-        });
-        if (receipt.status === "reverted") {
-          throw new Error("Transaction execution was reverted on-chain.");
-        }
-      } catch (waitErr: any) {
-        if (waitErr?.message?.includes("reverted")) {
-          throw waitErr;
-        }
-        console.warn("Transaction submitted, receipt wait timed out:", waitErr);
-      }
+      await waitForReceipt(hash);
 
       return hash;
     } catch (err: any) {

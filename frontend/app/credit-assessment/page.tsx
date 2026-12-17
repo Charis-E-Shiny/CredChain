@@ -4,6 +4,7 @@ import { useState, useEffect, useRef, useCallback } from "react";
 import { useAccount } from "wagmi";
 import Link from "next/link";
 import { chainConfig } from "@/config/contracts";
+import GigVerificationMethods from "@/components/verification/GigVerificationMethods";
 import {
   CreditAssessmentResponse,
   VerificationStatusResponse,
@@ -27,6 +28,8 @@ import {
   Clock,
   ArrowRight,
   TrendingUp,
+  Briefcase,
+  Bike,
   Hash,
   History,
   Copy,
@@ -40,6 +43,44 @@ import {
   Lock,
   Eye,
 } from "lucide-react";
+
+type EarnerProfile = "salaried" | "gig";
+
+const GIG_PLATFORMS = [
+  "Ride-hailing",
+  "Food delivery",
+  "Grocery / quick commerce",
+  "Parcel & courier",
+  "Online freelancing",
+  "Home services",
+  "Other gigs",
+];
+
+const EARNINGS_PATTERNS: Record<string, string> = {
+  STEADY: "Fairly steady week to week",
+  VARIABLE: "Goes up and down week to week",
+  SEASONAL: "Seasonal (busy and slow months)",
+};
+
+const DOC_OPTIONS: Record<EarnerProfile, { value: string; label: string }[]> = {
+  salaried: [
+    { value: "salary_slip", label: "Salary Slip / Pay Stub" },
+    { value: "bank_statement", label: "Bank Statement" },
+    { value: "employment_letter", label: "Employment Contract" },
+    { value: "tax_return", label: "Tax Return (W-2 / 1040)" },
+    { value: "other", label: "Other Proof" },
+  ],
+  gig: [
+    { value: "other", label: "Platform payout / earnings statement" },
+    { value: "bank_statement", label: "Bank or UPI / wallet transaction history" },
+    { value: "tax_return", label: "Tax return (if you file one)" },
+  ],
+};
+
+const docTypeLabel = (profile: EarnerProfile, value: string) =>
+  DOC_OPTIONS[profile].find((option) => option.value === value)?.label ||
+  DOC_OPTIONS.salaried.find((option) => option.value === value)?.label ||
+  value;
 
 // ─────────────────────────────────────────────────────────
 //  STATUS CONFIG
@@ -136,6 +177,64 @@ export default function UnifiedAssessmentPage() {
     consent: true,
   });
 
+  const [profileType, setProfileType] = useState<EarnerProfile>("salaried");
+  const [gigData, setGigData] = useState({
+    platforms: [] as string[],
+    weekly_earnings: "350",
+    weeks_per_year: "48",
+    months_active: "18",
+    earnings_pattern: "VARIABLE",
+    monthly_obligations: "150",
+    no_credit_history: true,
+  });
+  const isGig = profileType === "gig";
+
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem("credchain:earnerProfile");
+      if (saved === "gig" || saved === "salaried") setProfileType(saved);
+    } catch (error) {
+      console.warn("Could not load saved earner profile:", error);
+    }
+  }, []);
+
+  const switchProfile = (profile: EarnerProfile) => {
+    setProfileType(profile);
+    setDocType(DOC_OPTIONS[profile][0].value);
+    try {
+      localStorage.setItem("credchain:earnerProfile", profile);
+    } catch (error) {
+      console.warn("Could not save earner profile:", error);
+    }
+  };
+
+  const toggleGigPlatform = (name: string) =>
+    setGigData((previous) => ({
+      ...previous,
+      platforms: previous.platforms.includes(name)
+        ? previous.platforms.filter((platform) => platform !== name)
+        : [...previous.platforms, name],
+    }));
+
+  const gigAnnualIncome =
+    (parseFloat(gigData.weekly_earnings) || 0) * (parseFloat(gigData.weeks_per_year) || 0);
+  const effective = isGig
+    ? {
+        annual_income: gigAnnualIncome,
+        monthly_debt: parseFloat(gigData.monthly_obligations) || 0,
+        employment_length_years: (parseFloat(gigData.months_active) || 0) / 12,
+        credit_history_length_years: gigData.no_credit_history
+          ? 0
+          : parseFloat(formData.credit_history_length_years) || 0,
+      }
+    : {
+        annual_income: parseFloat(formData.annual_income) || 0,
+        monthly_debt: parseFloat(formData.monthly_debt) || 0,
+        employment_length_years: parseFloat(formData.employment_length_years) || 0,
+        credit_history_length_years: parseFloat(formData.credit_history_length_years) || 0,
+      };
+  const declaredMonthly = effective.annual_income / 12;
+
   // AI Assessment State
   const [loadingAssessment, setLoadingAssessment] = useState(false);
   const [assessment, setAssessment] = useState<CreditAssessmentResponse | null>(null);
@@ -176,6 +275,17 @@ export default function UnifiedAssessmentPage() {
             monthly_debt: String(data.declared_monthly_debt || prev.monthly_debt),
             employment_length_years: String(data.declared_employment_years || prev.employment_length_years),
           }));
+          setGigData((previous) => {
+            const weeks = parseFloat(previous.weeks_per_year) || 48;
+            return {
+              ...previous,
+              weekly_earnings: String(Math.round(data.declared_annual_income / weeks)),
+              monthly_obligations: String(data.declared_monthly_debt || previous.monthly_obligations),
+              months_active: data.declared_employment_years
+                ? String(Math.round(data.declared_employment_years * 12))
+                : previous.months_active,
+            };
+          });
         }
       }
     } catch (e) {
@@ -238,18 +348,18 @@ export default function UnifiedAssessmentPage() {
     setAiError(null);
 
     const payload = {
-      annual_income: parseFloat(formData.annual_income) || 0,
-      monthly_debt: parseFloat(formData.monthly_debt) || 0,
-      employment_length_years: parseFloat(formData.employment_length_years) || 0,
+      annual_income: effective.annual_income,
+      monthly_debt: effective.monthly_debt,
+      employment_length_years: effective.employment_length_years,
       home_ownership: formData.home_ownership,
       loan_amount: parseFloat(formData.loan_amount) || 0,
       loan_purpose: formData.loan_purpose,
-      credit_history_length_years: parseFloat(formData.credit_history_length_years) || 0,
-      num_open_accounts: parseInt(formData.num_open_accounts) || 0,
+      credit_history_length_years: effective.credit_history_length_years,
+      num_open_accounts: isGig && gigData.no_credit_history ? 0 : parseInt(formData.num_open_accounts) || 0,
       num_delinquencies: parseInt(formData.num_delinquencies) || 0,
       debt_to_income_ratio:
-        parseFloat(formData.annual_income) > 0
-          ? (parseFloat(formData.monthly_debt) * 12) / parseFloat(formData.annual_income)
+        effective.annual_income > 0
+          ? (effective.monthly_debt * 12) / effective.annual_income
           : 0.15,
       wallet_address: activeAddress,
       consent: formData.consent,
@@ -353,9 +463,9 @@ export default function UnifiedAssessmentPage() {
     try {
       const payload = {
         wallet_address: activeAddress,
-        declared_annual_income: parseFloat(formData.annual_income) || 0,
-        declared_monthly_debt: parseFloat(formData.monthly_debt) || 0,
-        declared_employment_years: parseFloat(formData.employment_length_years) || 0,
+        declared_annual_income: effective.annual_income,
+        declared_monthly_debt: effective.monthly_debt,
+        declared_employment_years: effective.employment_length_years,
         tolerance_percentage: 5.0,
       };
 
@@ -476,6 +586,50 @@ export default function UnifiedAssessmentPage() {
         </Link>
       </div>
 
+      <div className="p-4 rounded-2xl border border-[#E5E1D7] bg-white shadow-sm space-y-3">
+        <div className="text-xs font-bold text-[#777B73] uppercase tracking-wider">How do you earn?</div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          {(
+            [
+              {
+                key: "salaried",
+                icon: Briefcase,
+                title: "Salaried",
+                body: "Fixed monthly salary with payslips from an employer.",
+              },
+              {
+                key: "gig",
+                icon: Bike,
+                title: "Gig worker / Freelancer",
+                body: "Paid per ride, delivery or task. No payslips or fixed monthly pay.",
+              },
+            ] as const
+          ).map((option) => {
+            const Icon = option.icon;
+            const active = profileType === option.key;
+            return (
+              <button
+                key={option.key}
+                type="button"
+                onClick={() => switchProfile(option.key)}
+                aria-pressed={active}
+                className={`text-left p-3.5 rounded-xl border transition-colors flex items-start gap-3 ${
+                  active
+                    ? "border-[#183B32] bg-[#183B32]/5 ring-1 ring-[#183B32]"
+                    : "border-[#E5E1D7] hover:border-[#183B32]/40"
+                }`}
+              >
+                <Icon className={`h-5 w-5 mt-0.5 shrink-0 ${active ? "text-[#183B32]" : "text-[#777B73]"}`} />
+                <div>
+                  <div className="text-sm font-bold text-[#252C29]">{option.title}</div>
+                  <div className="text-[11px] text-[#777B73] leading-snug">{option.body}</div>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
       {/* ═══════════════════════════════════════════════════════
           SECTION A — FINANCIAL PROFILE
          ═══════════════════════════════════════════════════════ */}
@@ -503,32 +657,144 @@ export default function UnifiedAssessmentPage() {
         )}
 
         <form onSubmit={handleRunAssessment} className="space-y-4 text-xs">
-          <div className="grid grid-cols-2 gap-3">
-            <div className="space-y-1">
-              <label className="text-[#777B73] font-medium">Annual Income ($)</label>
-              <input
-                type="number"
-                value={formData.annual_income}
-                onChange={(e) => setFormData({ ...formData, annual_income: e.target.value })}
-                className="w-full px-3 py-2 rounded-lg border border-[#E5E1D7] bg-[#F4F1E8]/40 font-mono text-[#252C29] focus:outline-none focus:border-[#183B32]"
-                required
-              />
-              <span className="text-[10px] text-[#777B73]">
-                Monthly: ${(parseFloat(formData.annual_income || "0") / 12).toFixed(2)}
-              </span>
-            </div>
+          {isGig ? (
+            <div className="space-y-4">
+              <div className="p-3 rounded-lg border border-[#315B4C]/25 bg-[#315B4C]/5 text-[11px] text-[#315B4C] flex items-start gap-2">
+                <Info className="h-4 w-4 shrink-0 mt-px" />
+                <span>
+                  No payslips or fixed salary needed. Tell us what you typically earn in a week from your
+                  gig apps. We work out the rest.
+                </span>
+              </div>
 
-            <div className="space-y-1">
-              <label className="text-[#777B73] font-medium">Monthly Debt ($)</label>
-              <input
-                type="number"
-                value={formData.monthly_debt}
-                onChange={(e) => setFormData({ ...formData, monthly_debt: e.target.value })}
-                className="w-full px-3 py-2 rounded-lg border border-[#E5E1D7] bg-[#F4F1E8]/40 font-mono text-[#252C29] focus:outline-none focus:border-[#183B32]"
-                required
-              />
+              <div className="space-y-1.5">
+                <label className="text-[#777B73] font-medium">Where do you work? (pick all that apply)</label>
+                <div className="flex flex-wrap gap-1.5">
+                  {GIG_PLATFORMS.map((platform) => {
+                    const selected = gigData.platforms.includes(platform);
+                    return (
+                      <button
+                        key={platform}
+                        type="button"
+                        onClick={() => toggleGigPlatform(platform)}
+                        aria-pressed={selected}
+                        className={`px-2.5 py-1 rounded-full border text-[11px] font-medium transition-colors ${
+                          selected
+                            ? "bg-[#183B32] border-[#183B32] text-white"
+                            : "bg-[#F4F1E8]/40 border-[#E5E1D7] text-[#252C29] hover:border-[#183B32]/40"
+                        }`}
+                      >
+                        {platform}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="text-[#777B73] font-medium">Typical weekly earnings ($)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    value={gigData.weekly_earnings}
+                    onChange={(e) => setGigData({ ...gigData, weekly_earnings: e.target.value })}
+                    className="w-full px-3 py-2 rounded-lg border border-[#E5E1D7] bg-[#F4F1E8]/40 font-mono text-[#252C29] focus:outline-none focus:border-[#183B32]"
+                    required
+                  />
+                  <span className="text-[10px] text-[#777B73]">After platform fees, before your own costs</span>
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[#777B73] font-medium">Weeks you work per year</label>
+                  <input
+                    type="number"
+                    min="1"
+                    max="52"
+                    value={gigData.weeks_per_year}
+                    onChange={(e) => setGigData({ ...gigData, weeks_per_year: e.target.value })}
+                    className="w-full px-3 py-2 rounded-lg border border-[#E5E1D7] bg-[#F4F1E8]/40 font-mono text-[#252C29] focus:outline-none focus:border-[#183B32]"
+                    required
+                  />
+                  <span className="text-[10px] text-[#777B73]">Leave out weeks off, sick days, slow seasons</span>
+                </div>
+              </div>
+
+              <div className="p-2.5 rounded-lg bg-[#F4F1E8]/60 border border-[#E5E1D7] flex justify-between text-[11px]">
+                <span className="text-[#777B73]">Estimated yearly earnings</span>
+                <span className="font-mono font-semibold text-[#252C29]">
+                  ${gigAnnualIncome.toLocaleString(undefined, { maximumFractionDigits: 0 })}
+                  <span className="text-[#777B73] font-normal"> (≈ ${declaredMonthly.toFixed(0)}/mo avg)</span>
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="text-[#777B73] font-medium">How steady is your income?</label>
+                  <select
+                    value={gigData.earnings_pattern}
+                    onChange={(e) => setGigData({ ...gigData, earnings_pattern: e.target.value })}
+                    className="w-full px-3 py-2 rounded-lg border border-[#E5E1D7] bg-[#F4F1E8]/40 text-[#252C29] focus:outline-none focus:border-[#183B32]"
+                  >
+                    {Object.entries(EARNINGS_PATTERNS).map(([key, label]) => (
+                      <option key={key} value={key}>{label}</option>
+                    ))}
+                  </select>
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[#777B73] font-medium">Months doing gig work</label>
+                  <input
+                    type="number"
+                    min="0"
+                    value={gigData.months_active}
+                    onChange={(e) => setGigData({ ...gigData, months_active: e.target.value })}
+                    className="w-full px-3 py-2 rounded-lg border border-[#E5E1D7] bg-[#F4F1E8]/40 font-mono text-[#252C29] focus:outline-none focus:border-[#183B32]"
+                    required
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-[#777B73] font-medium">Fixed monthly payments ($)</label>
+                <input
+                  type="number"
+                  min="0"
+                  value={gigData.monthly_obligations}
+                  onChange={(e) => setGigData({ ...gigData, monthly_obligations: e.target.value })}
+                  className="w-full px-3 py-2 rounded-lg border border-[#E5E1D7] bg-[#F4F1E8]/40 font-mono text-[#252C29] focus:outline-none focus:border-[#183B32]"
+                  required
+                />
+                <span className="text-[10px] text-[#777B73]">
+                  Vehicle or phone instalments, other loan repayments. Enter 0 if none.
+                </span>
+              </div>
             </div>
-          </div>
+          ) : (
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <label className="text-[#777B73] font-medium">Annual Income ($)</label>
+                <input
+                  type="number"
+                  value={formData.annual_income}
+                  onChange={(e) => setFormData({ ...formData, annual_income: e.target.value })}
+                  className="w-full px-3 py-2 rounded-lg border border-[#E5E1D7] bg-[#F4F1E8]/40 font-mono text-[#252C29] focus:outline-none focus:border-[#183B32]"
+                  required
+                />
+                <span className="text-[10px] text-[#777B73]">
+                  Monthly: ${(parseFloat(formData.annual_income || "0") / 12).toFixed(2)}
+                </span>
+              </div>
+              <div className="space-y-1">
+                <label className="text-[#777B73] font-medium">Monthly Debt ($)</label>
+                <input
+                  type="number"
+                  value={formData.monthly_debt}
+                  onChange={(e) => setFormData({ ...formData, monthly_debt: e.target.value })}
+                  className="w-full px-3 py-2 rounded-lg border border-[#E5E1D7] bg-[#F4F1E8]/40 font-mono text-[#252C29] focus:outline-none focus:border-[#183B32]"
+                  required
+                />
+              </div>
+            </div>
+          )}
 
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1">
@@ -556,42 +822,87 @@ export default function UnifiedAssessmentPage() {
             </div>
           </div>
 
-          <div className="grid grid-cols-3 gap-2">
-            <div className="space-y-1">
-              <label className="text-[#777B73] font-medium">Employment (Yrs)</label>
-              <input
-                type="number"
-                step="0.5"
-                value={formData.employment_length_years}
-                onChange={(e) => setFormData({ ...formData, employment_length_years: e.target.value })}
-                className="w-full px-2.5 py-1.5 rounded-lg border border-[#E5E1D7] bg-[#F4F1E8]/40 font-mono text-[#252C29] focus:outline-none focus:border-[#183B32]"
-                required
-              />
-            </div>
+          {isGig ? (
+            <div className="space-y-2">
+              <label className="flex items-start gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={gigData.no_credit_history}
+                  onChange={(e) => setGigData({ ...gigData, no_credit_history: e.target.checked })}
+                  className="mt-0.5 rounded border-[#E5E1D7] text-[#183B32]"
+                />
+                <span className="text-[#252C29] text-[11px] leading-tight">
+                  I have never had a bank loan or credit card
+                  <span className="block text-[10px] text-[#777B73]">Your earnings record can be used instead.</span>
+                </span>
+              </label>
 
-            <div className="space-y-1">
-              <label className="text-[#777B73] font-medium">Credit History</label>
-              <input
-                type="number"
-                step="0.5"
-                value={formData.credit_history_length_years}
-                onChange={(e) => setFormData({ ...formData, credit_history_length_years: e.target.value })}
-                className="w-full px-2.5 py-1.5 rounded-lg border border-[#E5E1D7] bg-[#F4F1E8]/40 font-mono text-[#252C29] focus:outline-none focus:border-[#183B32]"
-                required
-              />
+              <div className="grid grid-cols-2 gap-2">
+                {!gigData.no_credit_history && (
+                  <div className="space-y-1">
+                    <label className="text-[#777B73] font-medium">Years of credit history</label>
+                    <input
+                      type="number"
+                      step="0.5"
+                      min="0"
+                      value={formData.credit_history_length_years}
+                      onChange={(e) =>
+                        setFormData({ ...formData, credit_history_length_years: e.target.value })
+                      }
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-[#E5E1D7] bg-[#F4F1E8]/40 font-mono text-[#252C29] focus:outline-none focus:border-[#183B32]"
+                      required
+                    />
+                  </div>
+                )}
+                <div className="space-y-1">
+                  <label className="text-[#777B73] font-medium">Missed repayments (any loan)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    value={formData.num_delinquencies}
+                    onChange={(e) => setFormData({ ...formData, num_delinquencies: e.target.value })}
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-[#E5E1D7] bg-[#F4F1E8]/40 font-mono text-[#252C29] focus:outline-none focus:border-[#183B32]"
+                    required
+                  />
+                </div>
+              </div>
             </div>
-
-            <div className="space-y-1">
-              <label className="text-[#777B73] font-medium">Past Delinquencies</label>
-              <input
-                type="number"
-                value={formData.num_delinquencies}
-                onChange={(e) => setFormData({ ...formData, num_delinquencies: e.target.value })}
-                className="w-full px-2.5 py-1.5 rounded-lg border border-[#E5E1D7] bg-[#F4F1E8]/40 font-mono text-[#252C29] focus:outline-none focus:border-[#183B32]"
-                required
-              />
+          ) : (
+            <div className="grid grid-cols-3 gap-2">
+              <div className="space-y-1">
+                <label className="text-[#777B73] font-medium">Employment (Yrs)</label>
+                <input
+                  type="number"
+                  step="0.5"
+                  value={formData.employment_length_years}
+                  onChange={(e) => setFormData({ ...formData, employment_length_years: e.target.value })}
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-[#E5E1D7] bg-[#F4F1E8]/40 font-mono text-[#252C29] focus:outline-none focus:border-[#183B32]"
+                  required
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-[#777B73] font-medium">Credit History</label>
+                <input
+                  type="number"
+                  step="0.5"
+                  value={formData.credit_history_length_years}
+                  onChange={(e) => setFormData({ ...formData, credit_history_length_years: e.target.value })}
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-[#E5E1D7] bg-[#F4F1E8]/40 font-mono text-[#252C29] focus:outline-none focus:border-[#183B32]"
+                  required
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-[#777B73] font-medium">Past Delinquencies</label>
+                <input
+                  type="number"
+                  value={formData.num_delinquencies}
+                  onChange={(e) => setFormData({ ...formData, num_delinquencies: e.target.value })}
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-[#E5E1D7] bg-[#F4F1E8]/40 font-mono text-[#252C29] focus:outline-none focus:border-[#183B32]"
+                  required
+                />
+              </div>
             </div>
-          </div>
+          )}
 
           <div className="pt-1">
             <label className="flex items-start gap-2 cursor-pointer">
@@ -636,40 +947,52 @@ export default function UnifiedAssessmentPage() {
           <div>
             <h2 className="text-base font-bold text-[#252C29] flex items-center gap-2">
               <FileCheck2 className="h-5 w-5 text-[#315B4C]" />
-              B. Document Evidence & Verification
+              {isGig ? "B. Verify Your Earnings" : "B. Document Evidence & Verification"}
             </h2>
             <p className="text-xs text-[#777B73]">
-              Upload payroll records or bank statements to reconcile declarations.
+              {isGig
+                ? "Choose a bank / UPI account check or a short video call. These checks are simulated in this prototype."
+                : "Upload payroll records or bank statements to reconcile declarations."}
             </p>
           </div>
-          <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-[#F4F1E8] text-[#777B73]">
-            Tolerance: ±5.0%
-          </span>
+          {!isGig && (
+            <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-[#F4F1E8] text-[#777B73]">
+              Tolerance: ±5.0%
+            </span>
+          )}
         </div>
 
-        {/* Verification Status Banner */}
-        <div className={`p-3 rounded-lg border ${statusCfg.border} ${statusCfg.bg} text-xs`}>
-          <div className="flex items-center gap-2">
-            <StatusIcon className={`h-4 w-4 ${statusCfg.text}`} />
-            <span className={`font-bold ${statusCfg.text}`}>{statusCfg.label}</span>
-          </div>
-          <p className="text-[#777B73] mt-1 text-[11px] leading-relaxed">{statusCfg.description}</p>
-        </div>
+        {!isGig && (
+          <>
+            {/* Verification Status Banner */}
+            <div className={`p-3 rounded-lg border ${statusCfg.border} ${statusCfg.bg} text-xs`}>
+              <div className="flex items-center gap-2">
+                <StatusIcon className={`h-4 w-4 ${statusCfg.text}`} />
+                <span className={`font-bold ${statusCfg.text}`}>{statusCfg.label}</span>
+              </div>
+              <p className="text-[#777B73] mt-1 text-[11px] leading-relaxed">{statusCfg.description}</p>
+            </div>
 
-        {verError && (
-          <div className="p-3 rounded-lg border border-[#B94B45]/30 bg-[#B94B45]/10 text-xs text-[#B94B45] flex items-center gap-2">
-            <AlertTriangle className="h-4 w-4 shrink-0" />
-            <span>{verError}</span>
-          </div>
+            {verError && (
+              <div className="p-3 rounded-lg border border-[#B94B45]/30 bg-[#B94B45]/10 text-xs text-[#B94B45] flex items-center gap-2">
+                <AlertTriangle className="h-4 w-4 shrink-0" />
+                <span>{verError}</span>
+              </div>
+            )}
+
+            {verSuccessMsg && (
+              <div className="p-3 rounded-lg border border-[#34765A]/30 bg-[#34765A]/10 text-xs text-[#34765A] flex items-center gap-2">
+                <CheckCircle2 className="h-4 w-4 shrink-0" />
+                <span>{verSuccessMsg}</span>
+              </div>
+            )}
+          </>
         )}
 
-        {verSuccessMsg && (
-          <div className="p-3 rounded-lg border border-[#34765A]/30 bg-[#34765A]/10 text-xs text-[#34765A] flex items-center gap-2">
-            <CheckCircle2 className="h-4 w-4 shrink-0" />
-            <span>{verSuccessMsg}</span>
-          </div>
-        )}
-
+        {isGig ? (
+          <GigVerificationMethods walletAddress={activeAddress} />
+        ) : (
+          <>
         {/* Upload Form */}
         <form onSubmit={handleUploadDocument} className="space-y-3 text-xs">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -680,11 +1003,9 @@ export default function UnifiedAssessmentPage() {
                 onChange={(e) => setDocType(e.target.value)}
                 className="w-full px-3 py-2 rounded-lg border border-[#E5E1D7] bg-[#F4F1E8]/40 text-[#252C29] focus:outline-none focus:border-[#183B32]"
               >
-                <option value="salary_slip">Salary Slip / Pay Stub</option>
-                <option value="bank_statement">Bank Statement</option>
-                <option value="employment_letter">Employment Contract</option>
-                <option value="tax_return">Tax Return (W-2 / 1040)</option>
-                <option value="other">Other Proof</option>
+                {DOC_OPTIONS.salaried.map((option) => (
+                  <option key={option.value} value={option.value}>{option.label}</option>
+                ))}
               </select>
             </div>
 
@@ -746,7 +1067,7 @@ export default function UnifiedAssessmentPage() {
                     <div className="min-w-0">
                       <div className="font-medium text-[#252C29] truncate">{doc.file_name}</div>
                       <div className="text-[10px] text-[#777B73]">
-                        {doc.document_type} • {(doc.file_size_bytes / 1024).toFixed(1)} KB
+                        {docTypeLabel("salaried", doc.document_type)} • {(doc.file_size_bytes / 1024).toFixed(1)} KB
                         {doc.extracted_income
                           ? ` • Extracted: $${doc.extracted_income.toLocaleString()}/mo`
                           : ""}
@@ -792,7 +1113,7 @@ export default function UnifiedAssessmentPage() {
         {/* Run Verification Reconciler */}
         <div className="border-t border-[#E5E1D7] pt-4 flex items-center justify-between">
           <span className="text-[11px] text-[#777B73]">
-            Declared: <strong className="text-[#252C29]">${(parseFloat(formData.annual_income || "0") / 12).toFixed(2)}/mo</strong>
+            Declared: <strong className="text-[#252C29]">${declaredMonthly.toFixed(2)}/mo</strong>
           </span>
 
           <button
@@ -894,6 +1215,8 @@ export default function UnifiedAssessmentPage() {
               </span>
             </div>
           </div>
+        )}
+          </>
         )}
       </div>
 
