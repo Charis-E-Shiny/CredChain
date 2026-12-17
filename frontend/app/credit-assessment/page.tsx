@@ -4,6 +4,7 @@ import { useState, useEffect, useRef } from "react";
 import { useAccount } from "wagmi";
 import Link from "next/link";
 import { chainConfig } from "@/config/contracts";
+import GigVerificationMethods from "@/components/verification/GigVerificationMethods";
 import {
   CreditAssessmentResponse,
   VerificationStatusResponse,
@@ -26,7 +27,49 @@ import {
   Clock,
   ArrowRight,
   TrendingUp,
+  Briefcase,
+  Bike,
 } from "lucide-react";
+
+type EarnerProfile = "salaried" | "gig";
+
+const GIG_PLATFORMS = [
+  "Ride-hailing",
+  "Food delivery",
+  "Grocery / quick commerce",
+  "Parcel & courier",
+  "Online freelancing",
+  "Home services",
+  "Other gigs",
+];
+
+const EARNINGS_PATTERNS: Record<string, string> = {
+  STEADY: "Fairly steady week to week",
+  VARIABLE: "Goes up and down week to week",
+  SEASONAL: "Seasonal (busy and slow months)",
+};
+
+// Gig workers don't get payslips, so they pick from evidence they actually have.
+// Values map onto document types the backend already accepts.
+const DOC_OPTIONS: Record<EarnerProfile, { value: string; label: string }[]> = {
+  salaried: [
+    { value: "salary_slip", label: "Salary Slip / Pay Stub" },
+    { value: "bank_statement", label: "Bank Statement" },
+    { value: "employment_letter", label: "Employment Contract" },
+    { value: "tax_return", label: "Tax Return (W-2 / 1040)" },
+    { value: "other", label: "Other Proof" },
+  ],
+  gig: [
+    { value: "other", label: "Platform payout / earnings statement" },
+    { value: "bank_statement", label: "Bank or UPI / wallet transaction history" },
+    { value: "tax_return", label: "Tax return (if you file one)" },
+  ],
+};
+
+const docTypeLabel = (profile: EarnerProfile, value: string) =>
+  DOC_OPTIONS[profile].find((o) => o.value === value)?.label ||
+  DOC_OPTIONS.salaried.find((o) => o.value === value)?.label ||
+  value;
 
 const STATUS_CONFIG: Record<
   VerificationStatusType,
@@ -92,6 +135,64 @@ export default function MergedAssessmentVerificationPage() {
     consent: true,
   });
 
+  // How the borrower earns. Gig workers get a form built around weekly
+  // platform earnings instead of salary, payslips and employment years.
+  const [profileType, setProfileType] = useState<EarnerProfile>("salaried");
+  const [gigData, setGigData] = useState({
+    platforms: [] as string[],
+    weekly_earnings: "350",
+    weeks_per_year: "48",
+    months_active: "18",
+    earnings_pattern: "VARIABLE",
+    monthly_obligations: "150",
+    no_credit_history: true,
+  });
+  const isGig = profileType === "gig";
+
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem("credchain:earnerProfile");
+      if (saved === "gig" || saved === "salaried") setProfileType(saved);
+    } catch {}
+  }, []);
+
+  const switchProfile = (p: EarnerProfile) => {
+    setProfileType(p);
+    setDocType(DOC_OPTIONS[p][0].value);
+    try {
+      localStorage.setItem("credchain:earnerProfile", p);
+    } catch {}
+  };
+
+  const toggleGigPlatform = (name: string) =>
+    setGigData((prev) => ({
+      ...prev,
+      platforms: prev.platforms.includes(name)
+        ? prev.platforms.filter((p) => p !== name)
+        : [...prev.platforms, name],
+    }));
+
+  // Figures sent to the (unchanged) scoring and verification APIs.
+  // For gig workers they are derived from weekly earnings and time on platforms.
+  const gigAnnualIncome =
+    (parseFloat(gigData.weekly_earnings) || 0) * (parseFloat(gigData.weeks_per_year) || 0);
+  const effective = isGig
+    ? {
+        annual_income: gigAnnualIncome,
+        monthly_debt: parseFloat(gigData.monthly_obligations) || 0,
+        employment_length_years: (parseFloat(gigData.months_active) || 0) / 12,
+        credit_history_length_years: gigData.no_credit_history
+          ? 0
+          : parseFloat(formData.credit_history_length_years) || 0,
+      }
+    : {
+        annual_income: parseFloat(formData.annual_income) || 0,
+        monthly_debt: parseFloat(formData.monthly_debt) || 0,
+        employment_length_years: parseFloat(formData.employment_length_years) || 0,
+        credit_history_length_years: parseFloat(formData.credit_history_length_years) || 0,
+      };
+  const declaredMonthly = effective.annual_income / 12;
+
   // AI Assessment State
   const [loadingAssessment, setLoadingAssessment] = useState(false);
   const [assessment, setAssessment] = useState<CreditAssessmentResponse | null>(null);
@@ -125,6 +226,17 @@ export default function MergedAssessmentVerificationPage() {
             monthly_debt: String(data.declared_monthly_debt || prev.monthly_debt),
             employment_length_years: String(data.declared_employment_years || prev.employment_length_years),
           }));
+          setGigData((prev) => {
+            const weeks = parseFloat(prev.weeks_per_year) || 48;
+            return {
+              ...prev,
+              weekly_earnings: String(Math.round(data.declared_annual_income / weeks)),
+              monthly_obligations: String(data.declared_monthly_debt || prev.monthly_obligations),
+              months_active: data.declared_employment_years
+                ? String(Math.round(data.declared_employment_years * 12))
+                : prev.months_active,
+            };
+          });
         }
       }
     } catch (e) {
@@ -166,18 +278,18 @@ export default function MergedAssessmentVerificationPage() {
     setAiError(null);
 
     const payload = {
-      annual_income: parseFloat(formData.annual_income) || 0,
-      monthly_debt: parseFloat(formData.monthly_debt) || 0,
-      employment_length_years: parseFloat(formData.employment_length_years) || 0,
+      annual_income: effective.annual_income,
+      monthly_debt: effective.monthly_debt,
+      employment_length_years: effective.employment_length_years,
       home_ownership: formData.home_ownership,
       loan_amount: parseFloat(formData.loan_amount) || 0,
       loan_purpose: formData.loan_purpose,
-      credit_history_length_years: parseFloat(formData.credit_history_length_years) || 0,
-      num_open_accounts: parseInt(formData.num_open_accounts) || 0,
+      credit_history_length_years: effective.credit_history_length_years,
+      num_open_accounts: isGig && gigData.no_credit_history ? 0 : parseInt(formData.num_open_accounts) || 0,
       num_delinquencies: parseInt(formData.num_delinquencies) || 0,
       debt_to_income_ratio:
-        parseFloat(formData.annual_income) > 0
-          ? (parseFloat(formData.monthly_debt) * 12) / parseFloat(formData.annual_income)
+        effective.annual_income > 0
+          ? (effective.monthly_debt * 12) / effective.annual_income
           : 0.15,
       wallet_address: activeAddress,
       consent: formData.consent,
@@ -285,9 +397,9 @@ export default function MergedAssessmentVerificationPage() {
     try {
       const payload = {
         wallet_address: activeAddress,
-        declared_annual_income: parseFloat(formData.annual_income) || 0,
-        declared_monthly_debt: parseFloat(formData.monthly_debt) || 0,
-        declared_employment_years: parseFloat(formData.employment_length_years) || 0,
+        declared_annual_income: effective.annual_income,
+        declared_monthly_debt: effective.monthly_debt,
+        declared_employment_years: effective.employment_length_years,
         tolerance_percentage: 5.0,
       };
 
@@ -404,6 +516,51 @@ export default function MergedAssessmentVerificationPage() {
         </button>
       </div>
 
+      {/* Earner profile switch */}
+      <div className="p-4 rounded-2xl border border-[#E5E1D7] bg-white shadow-sm space-y-3">
+        <div className="text-xs font-bold text-[#777B73] uppercase tracking-wider">How do you earn?</div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          {(
+            [
+              {
+                key: "salaried",
+                icon: Briefcase,
+                title: "Salaried",
+                body: "Fixed monthly salary with payslips from an employer.",
+              },
+              {
+                key: "gig",
+                icon: Bike,
+                title: "Gig worker / Freelancer",
+                body: "Paid per ride, delivery or task. No payslips or fixed monthly pay.",
+              },
+            ] as const
+          ).map((opt) => {
+            const Icon = opt.icon;
+            const active = profileType === opt.key;
+            return (
+              <button
+                key={opt.key}
+                type="button"
+                onClick={() => switchProfile(opt.key)}
+                aria-pressed={active}
+                className={`text-left p-3.5 rounded-xl border transition-colors flex items-start gap-3 ${
+                  active
+                    ? "border-[#183B32] bg-[#183B32]/5 ring-1 ring-[#183B32]"
+                    : "border-[#E5E1D7] hover:border-[#183B32]/40"
+                }`}
+              >
+                <Icon className={`h-5 w-5 mt-0.5 shrink-0 ${active ? "text-[#183B32]" : "text-[#777B73]"}`} />
+                <div>
+                  <div className="text-sm font-bold text-[#252C29]">{opt.title}</div>
+                  <div className="text-[11px] text-[#777B73] leading-snug">{opt.body}</div>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
       {/* Unified Underwriting & Lending Eligibility Banner */}
       <div className="p-5 rounded-2xl border border-[#E5E1D7] bg-white shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div className="space-y-1">
@@ -445,7 +602,7 @@ export default function MergedAssessmentVerificationPage() {
                 <div>
                   <h2 className="text-base font-bold text-[#252C29] flex items-center gap-2">
                     <BrainCircuit className="h-5 w-5 text-[#183B32]" />
-                    1. Financial Profile & ML Assessment
+                    {isGig ? "1. Gig Earnings Profile & ML Assessment" : "1. Financial Profile & ML Assessment"}
                   </h2>
                   <p className="text-xs text-[#777B73]">
                     GradientBoosting calibrated default estimation.
@@ -464,6 +621,122 @@ export default function MergedAssessmentVerificationPage() {
               )}
 
               <form onSubmit={handleRunAssessment} className="space-y-4 text-xs">
+                {isGig ? (
+                  <div className="space-y-4">
+                    <div className="p-3 rounded-lg border border-[#315B4C]/25 bg-[#315B4C]/5 text-[11px] text-[#315B4C] flex items-start gap-2">
+                      <Info className="h-4 w-4 shrink-0 mt-px" />
+                      <span>
+                        No payslips or fixed salary needed. Tell us what you typically earn in a week from your
+                        gig apps. We work out the rest.
+                      </span>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <label className="text-[#777B73] font-medium">Where do you work? (pick all that apply)</label>
+                      <div className="flex flex-wrap gap-1.5">
+                        {GIG_PLATFORMS.map((p) => {
+                          const on = gigData.platforms.includes(p);
+                          return (
+                            <button
+                              key={p}
+                              type="button"
+                              onClick={() => toggleGigPlatform(p)}
+                              aria-pressed={on}
+                              className={`px-2.5 py-1 rounded-full border text-[11px] font-medium transition-colors ${
+                                on
+                                  ? "bg-[#183B32] border-[#183B32] text-white"
+                                  : "bg-[#F4F1E8]/40 border-[#E5E1D7] text-[#252C29] hover:border-[#183B32]/40"
+                              }`}
+                            >
+                              {p}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-3">
+                      <div className="space-y-1">
+                        <label className="text-[#777B73] font-medium">Typical weekly earnings ($)</label>
+                        <input
+                          type="number"
+                          min="0"
+                          value={gigData.weekly_earnings}
+                          onChange={(e) => setGigData({ ...gigData, weekly_earnings: e.target.value })}
+                          className="w-full px-3 py-2 rounded-lg border border-[#E5E1D7] bg-[#F4F1E8]/40 font-mono text-[#252C29] focus:outline-none focus:border-[#183B32]"
+                          required
+                        />
+                        <span className="text-[10px] text-[#777B73]">After platform fees, before your own costs</span>
+                      </div>
+
+                      <div className="space-y-1">
+                        <label className="text-[#777B73] font-medium">Weeks you work per year</label>
+                        <input
+                          type="number"
+                          min="1"
+                          max="52"
+                          value={gigData.weeks_per_year}
+                          onChange={(e) => setGigData({ ...gigData, weeks_per_year: e.target.value })}
+                          className="w-full px-3 py-2 rounded-lg border border-[#E5E1D7] bg-[#F4F1E8]/40 font-mono text-[#252C29] focus:outline-none focus:border-[#183B32]"
+                          required
+                        />
+                        <span className="text-[10px] text-[#777B73]">Leave out weeks off, sick days, slow seasons</span>
+                      </div>
+                    </div>
+
+                    <div className="p-2.5 rounded-lg bg-[#F4F1E8]/60 border border-[#E5E1D7] flex justify-between text-[11px]">
+                      <span className="text-[#777B73]">Estimated yearly earnings</span>
+                      <span className="font-mono font-semibold text-[#252C29]">
+                        ${gigAnnualIncome.toLocaleString(undefined, { maximumFractionDigits: 0 })}
+                        <span className="text-[#777B73] font-normal"> (≈ ${declaredMonthly.toFixed(0)}/mo avg)</span>
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-3">
+                      <div className="space-y-1">
+                        <label className="text-[#777B73] font-medium">How steady is your income?</label>
+                        <select
+                          value={gigData.earnings_pattern}
+                          onChange={(e) => setGigData({ ...gigData, earnings_pattern: e.target.value })}
+                          className="w-full px-3 py-2 rounded-lg border border-[#E5E1D7] bg-[#F4F1E8]/40 text-[#252C29] focus:outline-none focus:border-[#183B32]"
+                        >
+                          {Object.entries(EARNINGS_PATTERNS).map(([k, label]) => (
+                            <option key={k} value={k}>
+                              {label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div className="space-y-1">
+                        <label className="text-[#777B73] font-medium">Months doing gig work</label>
+                        <input
+                          type="number"
+                          min="0"
+                          value={gigData.months_active}
+                          onChange={(e) => setGigData({ ...gigData, months_active: e.target.value })}
+                          className="w-full px-3 py-2 rounded-lg border border-[#E5E1D7] bg-[#F4F1E8]/40 font-mono text-[#252C29] focus:outline-none focus:border-[#183B32]"
+                          required
+                        />
+                      </div>
+                    </div>
+
+                    <div className="space-y-1">
+                      <label className="text-[#777B73] font-medium">Fixed monthly payments ($)</label>
+                      <input
+                        type="number"
+                        min="0"
+                        value={gigData.monthly_obligations}
+                        onChange={(e) => setGigData({ ...gigData, monthly_obligations: e.target.value })}
+                        className="w-full px-3 py-2 rounded-lg border border-[#E5E1D7] bg-[#F4F1E8]/40 font-mono text-[#252C29] focus:outline-none focus:border-[#183B32]"
+                        required
+                      />
+                      <span className="text-[10px] text-[#777B73]">
+                        Vehicle or phone instalments, other loan repayments. Enter 0 if none.
+                      </span>
+                    </div>
+                  </div>
+                ) : (
                 <div className="grid grid-cols-2 gap-3">
                   <div className="space-y-1">
                     <label className="text-[#777B73] font-medium">Annual Income ($)</label>
@@ -490,6 +763,7 @@ export default function MergedAssessmentVerificationPage() {
                     />
                   </div>
                 </div>
+                )}
 
                 <div className="grid grid-cols-2 gap-3">
                   <div className="space-y-1">
@@ -517,6 +791,50 @@ export default function MergedAssessmentVerificationPage() {
                   </div>
                 </div>
 
+                {isGig ? (
+                  <div className="space-y-2">
+                    <label className="flex items-start gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={gigData.no_credit_history}
+                        onChange={(e) => setGigData({ ...gigData, no_credit_history: e.target.checked })}
+                        className="mt-0.5 rounded border-[#E5E1D7] text-[#183B32]"
+                      />
+                      <span className="text-[#252C29] text-[11px] leading-tight">
+                        I've never had a bank loan or credit card
+                        <span className="block text-[10px] text-[#777B73]">That's fine. Your earnings record counts instead.</span>
+                      </span>
+                    </label>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      {!gigData.no_credit_history && (
+                        <div className="space-y-1">
+                          <label className="text-[#777B73] font-medium">Years of credit history</label>
+                          <input
+                            type="number"
+                            step="0.5"
+                            min="0"
+                            value={formData.credit_history_length_years}
+                            onChange={(e) => setFormData({ ...formData, credit_history_length_years: e.target.value })}
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-[#E5E1D7] bg-[#F4F1E8]/40 font-mono text-[#252C29] focus:outline-none focus:border-[#183B32]"
+                            required
+                          />
+                        </div>
+                      )}
+                      <div className="space-y-1">
+                        <label className="text-[#777B73] font-medium">Missed repayments (any loan)</label>
+                        <input
+                          type="number"
+                          min="0"
+                          value={formData.num_delinquencies}
+                          onChange={(e) => setFormData({ ...formData, num_delinquencies: e.target.value })}
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-[#E5E1D7] bg-[#F4F1E8]/40 font-mono text-[#252C29] focus:outline-none focus:border-[#183B32]"
+                          required
+                        />
+                      </div>
+                    </div>
+                  </div>
+                ) : (
                 <div className="grid grid-cols-3 gap-2">
                   <div className="space-y-1">
                     <label className="text-[#777B73] font-medium">Employment (Yrs)</label>
@@ -553,6 +871,7 @@ export default function MergedAssessmentVerificationPage() {
                     />
                   </div>
                 </div>
+                )}
 
                 <div className="pt-1">
                   <label className="flex items-start gap-2 cursor-pointer">
@@ -664,13 +983,13 @@ export default function MergedAssessmentVerificationPage() {
                     {(assessment.extracted_gross_monthly_income || verData?.extracted_gross_monthly_income) ? (
                       <div className="grid grid-cols-2 gap-2 pt-1 border-t border-[#E5E1D7] text-[10px]">
                         <div>
-                          <span className="text-[#777B73]">Declared Gross:</span>{" "}
+                          <span className="text-[#777B73]">{isGig ? "Declared Avg:" : "Declared Gross:"}</span>{" "}
                           <span className="font-mono font-semibold text-[#252C29]">
-                            ${(assessment.declared_gross_monthly_income || (parseFloat(formData.annual_income) / 12)).toFixed(2)}/mo
+                            ${(assessment.declared_gross_monthly_income || declaredMonthly).toFixed(2)}/mo
                           </span>
                         </div>
                         <div>
-                          <span className="text-[#777B73]">Extracted Gross:</span>{" "}
+                          <span className="text-[#777B73]">{isGig ? "From Evidence:" : "Extracted Gross:"}</span>{" "}
                           <span className="font-mono font-semibold text-[#34765A]">
                             ${(assessment.extracted_gross_monthly_income || verData?.extracted_gross_monthly_income || 0).toFixed(2)}/mo
                           </span>
@@ -733,15 +1052,19 @@ export default function MergedAssessmentVerificationPage() {
                 <div>
                   <h2 className="text-base font-bold text-[#252C29] flex items-center gap-2">
                     <FileCheck2 className="h-5 w-5 text-[#315B4C]" />
-                    2. Document Evidence & OCR Reconciliation
+                    {isGig ? "2. Verify Your Earnings (No Payslips Needed)" : "2. Document Evidence & OCR Reconciliation"}
                   </h2>
                   <p className="text-xs text-[#777B73]">
-                    Upload payroll records or bank statements to reconcile declarations.
+                    {isGig
+                      ? "Pick one: a quick bank / UPI account check, or a short video call with a verifier."
+                      : "Upload payroll records or bank statements to reconcile declarations."}
                   </p>
                 </div>
-                <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-[#F4F1E8] text-[#777B73]">
-                  Tolerance: ±5.0%
-                </span>
+                {!isGig && (
+                  <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-[#F4F1E8] text-[#777B73]">
+                    Tolerance: ±5.0%
+                  </span>
+                )}
               </div>
 
               {verError && (
@@ -758,21 +1081,25 @@ export default function MergedAssessmentVerificationPage() {
                 </div>
               )}
 
+              {isGig && <GigVerificationMethods walletAddress={activeAddress} />}
+
+              {!isGig && (
+              <>
               {/* Upload Form */}
               <form onSubmit={handleUploadDocument} className="space-y-3 text-xs">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div className="space-y-1">
-                    <label className="text-[#777B73] font-medium">Document Category</label>
+                    <label className="text-[#777B73] font-medium">{isGig ? "What are you uploading?" : "Document Category"}</label>
                     <select
                       value={docType}
                       onChange={(e) => setDocType(e.target.value)}
                       className="w-full px-3 py-2 rounded-lg border border-[#E5E1D7] bg-[#F4F1E8]/40 text-[#252C29] focus:outline-none focus:border-[#183B32]"
                     >
-                      <option value="salary_slip">Salary Slip / Pay Stub</option>
-                      <option value="bank_statement">Bank Statement</option>
-                      <option value="employment_letter">Employment Contract</option>
-                      <option value="tax_return">Tax Return (W-2 / 1040)</option>
-                      <option value="other">Other Proof</option>
+                      {DOC_OPTIONS[profileType].map((o) => (
+                        <option key={o.label} value={o.value}>
+                          {o.label}
+                        </option>
+                      ))}
                     </select>
                   </div>
 
@@ -820,7 +1147,9 @@ export default function MergedAssessmentVerificationPage() {
 
                 {!verData?.documents?.length ? (
                   <div className="p-4 rounded-lg border border-dashed border-[#E5E1D7] text-center text-xs text-[#777B73]">
-                    No documents uploaded yet. Upload a salary slip or bank statement to check reconciliation.
+                    {isGig
+                      ? "Nothing uploaded yet. A payout statement or screenshot of your weekly earnings from your gig app works. Covering the last 3 months gives the fairest average."
+                      : "No documents uploaded yet. Upload a salary slip or bank statement to check reconciliation."}
                   </div>
                 ) : (
                   <div className="space-y-2">
@@ -834,7 +1163,7 @@ export default function MergedAssessmentVerificationPage() {
                           <div className="min-w-0">
                             <div className="font-medium text-[#252C29] truncate">{doc.file_name}</div>
                             <div className="text-[10px] text-[#777B73]">
-                              {doc.document_type} • {(doc.file_size_bytes / 1024).toFixed(1)} KB
+                              {docTypeLabel(profileType, doc.document_type)} • {(doc.file_size_bytes / 1024).toFixed(1)} KB
                               {doc.extracted_income
                                 ? ` • Extracted: $${doc.extracted_income.toLocaleString()}/mo`
                                 : ""}
@@ -879,7 +1208,8 @@ export default function MergedAssessmentVerificationPage() {
               {/* Run Verification Reconciler */}
               <div className="border-t border-[#E5E1D7] pt-4 flex items-center justify-between">
                 <span className="text-[11px] text-[#777B73]">
-                  Declared: <strong className="text-[#252C29]">${(parseFloat(formData.annual_income || "0") / 12).toFixed(2)}/mo</strong>
+                  {isGig ? "Declared avg: " : "Declared: "}
+                  <strong className="text-[#252C29]">${declaredMonthly.toFixed(2)}/mo</strong>
                 </span>
 
                 <button
@@ -905,14 +1235,14 @@ export default function MergedAssessmentVerificationPage() {
               {(discrepancy || (verData && verData.extracted_monthly_income > 0)) && (
                 <div className="p-4 rounded-xl border border-[#E5E1D7] bg-[#F4F1E8]/40 space-y-2.5 text-xs">
                   <div className="flex justify-between items-center">
-                    <span className="text-[#777B73]">Declared Gross Monthly:</span>
+                    <span className="text-[#777B73]">{isGig ? "Declared Avg Monthly Earnings:" : "Declared Gross Monthly:"}</span>
                     <span className="font-mono font-semibold text-[#252C29]">
                       ${(discrepancy ? discrepancy.declared_monthly_income : verData?.declared_monthly_income || 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}
                     </span>
                   </div>
 
                   <div className="flex justify-between items-center">
-                    <span className="text-[#777B73]">Extracted Gross Monthly:</span>
+                    <span className="text-[#777B73]">{isGig ? "Earnings Found in Evidence:" : "Extracted Gross Monthly:"}</span>
                     <span className="font-mono font-semibold text-[#34765A]">
                       ${((discrepancy ? (discrepancy.extracted_gross_monthly_income || discrepancy.extracted_monthly_income) : (verData?.extracted_gross_monthly_income || verData?.extracted_monthly_income)) || 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}
                     </span>
@@ -920,7 +1250,7 @@ export default function MergedAssessmentVerificationPage() {
 
                   {(discrepancy?.extracted_net_monthly_income || verData?.extracted_net_monthly_income) ? (
                     <div className="flex justify-between items-center">
-                      <span className="text-[#777B73]">Extracted Net Monthly:</span>
+                      <span className="text-[#777B73]">{isGig ? "Net Payouts Found:" : "Extracted Net Monthly:"}</span>
                       <span className="font-mono font-medium text-[#252C29]">
                         ${(discrepancy?.extracted_net_monthly_income || verData?.extracted_net_monthly_income || 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}
                       </span>
@@ -933,19 +1263,19 @@ export default function MergedAssessmentVerificationPage() {
                     (discrepancy?.total_deductions || verData?.total_deductions)) && (
                     <div className="pt-2 border-t border-[#E5E1D7]/60 grid grid-cols-3 gap-2 text-[10px] text-center">
                       <div className="p-1 rounded bg-white border border-[#E5E1D7]">
-                        <span className="text-[#777B73] block">Basic Salary</span>
+                        <span className="text-[#777B73] block">{isGig ? "Base Payouts" : "Basic Salary"}</span>
                         <span className="font-mono font-bold text-[#252C29]">
                           ${(discrepancy?.basic_salary || verData?.basic_salary || 0).toLocaleString()}
                         </span>
                       </div>
                       <div className="p-1 rounded bg-white border border-[#E5E1D7]">
-                        <span className="text-[#777B73] block">Allowances</span>
+                        <span className="text-[#777B73] block">{isGig ? "Tips & Incentives" : "Allowances"}</span>
                         <span className="font-mono font-bold text-[#34765A]">
                           +${(discrepancy?.allowances || verData?.allowances || 0).toLocaleString()}
                         </span>
                       </div>
                       <div className="p-1 rounded bg-white border border-[#E5E1D7]">
-                        <span className="text-[#777B73] block">Deductions</span>
+                        <span className="text-[#777B73] block">{isGig ? "Fees & Deductions" : "Deductions"}</span>
                         <span className="font-mono font-bold text-[#B94B45]">
                           -${(discrepancy?.total_deductions || verData?.total_deductions || 0).toLocaleString()}
                         </span>
@@ -981,6 +1311,8 @@ export default function MergedAssessmentVerificationPage() {
                     </span>
                   </div>
                 </div>
+              )}
+              </>
               )}
             </div>
           </div>
