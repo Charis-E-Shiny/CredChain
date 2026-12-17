@@ -18,7 +18,7 @@ import {
   WriteContractParams,
   getLocalRpcUrl,
 } from "@/lib/contractExecution";
-import { parseEther, createWalletClient, http } from "viem";
+import { parseEther, createPublicClient, createWalletClient, http } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { anvil, ganache } from "@/config/web3";
 import { chainConfig } from "@/config/contracts";
@@ -323,12 +323,24 @@ export function useCredChain() {
         chain,
         transport: http(rpcUrl),
       });
+      const localPublicClient = createPublicClient({
+        chain,
+        transport: http(rpcUrl),
+      });
+      const approvalHash = await client.writeContract({
+        address: contracts.credToken,
+        abi: CredTokenABI,
+        functionName: "approve",
+        args: [contracts.loanEscrow, amount],
+      });
+      await localPublicClient.waitForTransactionReceipt({ hash: approvalHash });
       const hash = await client.writeContract({
         address: contracts.loanManager,
         abi: LoanManagerABI,
         functionName: "repayLoan",
         args: [loanId, amount],
       });
+      await localPublicClient.waitForTransactionReceipt({ hash });
       refetchActiveLoans();
       refetchBalance();
       refetchReputationScore();

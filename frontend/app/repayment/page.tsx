@@ -37,6 +37,7 @@ function RepaymentContent() {
     getLoanOutstanding,
     repayLoan,
     repayLoanWithBorrowerKey,
+    approveToken,
     requestFaucet,
     fetchAllLoans,
     isWritePending,
@@ -228,12 +229,15 @@ function RepaymentContent() {
           );
         }
 
-        setStatusMsg("Confirming repayment transaction in MetaMask...");
+        setStatusMsg("Step 1/2: Approving token transfer to LoanEscrow in MetaMask...");
+        await approveToken(contracts.loanEscrow, repayWei);
+        setStatusMsg("Step 2/2: Confirming repayment transaction in MetaMask...");
         hash = await repayLoan(lId, repayWei);
-      } else {
-        // Settle using test borrower account key directly
+      } else if (isAnvilDemoBorrower) {
         setStatusMsg("Submitting repayment transaction via Demo Borrower account...");
         hash = await repayLoanWithBorrowerKey(lId, repayWei);
+      } else {
+        throw new Error("Connect to the original borrower's wallet to repay this loan.");
       }
 
       setStatusMsg(
